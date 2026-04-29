@@ -1,0 +1,245 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  PBL Basic 3-Tier Architecture - Fully Automated.
+  Builds VPC, Private RDS, and automatically seeds the database with test data using a temporary EC2 instance.
+
+Parameters:
+  DBUsername:
+    Type: String
+    Default: admin
+    Description: Master username for RDS MySQL
+  DBPassword:
+    Type: String
+    NoEcho: true
+    Default: PblTestDB2026!
+    Description: Master password for RDS MySQL (Must be at least 8 characters)
+  LatestAmiId:
+    Type: 'AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>'
+    Default: '/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-6.1-x86_64'
+    Description: Automatically fetches the latest Amazon Linux 2023 AMI for the Init EC2.
+
+Resources:
+  # ==========================================
+  # 1. 基礎網路架構 (VPC, IGW, Route Tables)
+  # ==========================================
+  PBLVpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.0.0.0/16
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - Key: Name
+          Value: pbl-vpc
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - Key: Name
+          Value: pbl-igw
+
+  AttachGateway:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref PBLVpc
+      InternetGatewayId: !Ref InternetGateway
+
+  PublicSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref PBLVpc
+      CidrBlock: 10.0.1.0/24
+      MapPublicIpOnLaunch: true
+      AvailabilityZone: !Select [0, !GetAZs '']
+      Tags:
+        - Key: Name
+          Value: pbl-public-subnet
+
+  PrivateSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref PBLVpc
+      CidrBlock: 10.0.2.0/24
+      MapPublicIpOnLaunch: false
+      AvailabilityZone: !Select [0, !GetAZs '']
+      Tags:
+        - Key: Name
+          Value: pbl-private-subnet-a
+
+  PrivateSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref PBLVpc
+      CidrBlock: 10.0.3.0/24
+      MapPublicIpOnLaunch: false
+      AvailabilityZone: !Select [1, !GetAZs '']
+      Tags:
+        - Key: Name
+          Value: pbl-private-subnet-b
+
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref PBLVpc
+      Tags:
+        - Key: Name
+          Value: pbl-public-rt
+
+  PublicRoute:
+    Type: AWS::EC2::Route
+    DependsOn: AttachGateway
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  PublicSubnetRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnet
+      RouteTableId: !Ref PublicRouteTable
+
+  # ==========================================
+  # 2. 安全群組 (Security Groups)
+  # ==========================================
+  # 這是給「臨時打工仔 EC2」用的安全群組
+  DbInitSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: SG for Temporary DB Init EC2
+      VpcId: !Ref PBLVpc
+      Tags:
+        - Key: Name
+          Value: pbl-db-init-sg
+
+  # 這是 RDS 的安全群組 (刻意不放 Lambda 權限，當作學生考題)
+  RDSSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Security group for RDS MySQL (Students need to add Lambda access)
+      VpcId: !Ref PBLVpc
+      Tags:
+        - Key: Name
+          Value: pbl-rds-sg
+
+  # 允許「臨時打工仔 EC2」把資料寫進 RDS
+  RDSInitIngress:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref RDSSecurityGroup
+      IpProtocol: tcp
+      FromPort: 3306
+      ToPort: 3306
+      SourceSecurityGroupId: !Ref DbInitSecurityGroup
+
+  # ==========================================
+  # 3. 資料庫架構 (RDS MySQL)
+  # ==========================================
+  DBSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: Subnet group for PBL RDS
+      SubnetIds:
+        - !Ref PrivateSubnetA
+        - !Ref PrivateSubnetB
+
+  PBLDatabase:
+    Type: AWS::RDS::DBInstance
+    Properties:
+      Engine: mysql
+      EngineVersion: '8.0'
+      DBInstanceClass: db.t3.micro
+      AllocatedStorage: 20
+      DBName: employees_db
+      MasterUsername: !Ref DBUsername
+      MasterUserPassword: !Ref DBPassword
+      DBSubnetGroupName: !Ref DBSubnetGroup
+      VPCSecurityGroups:
+        - !Ref RDSSecurityGroup
+      PubliclyAccessible: false
+      MultiAZ: false
+      StorageType: gp2
+      SkipFinalSnapshot: true
+      Tags:
+        - Key: Name
+          Value: pbl-employee-rds
+
+  # ==========================================
+  # 4. 魔法打工仔 (資料自動寫入 EC2)
+  # ==========================================
+  DbInitInstance:
+    Type: AWS::EC2::Instance
+    DependsOn: PBLDatabase # 確保 RDS 蓋好後，這台機器才啟動
+    CreationPolicy:
+      ResourceSignal:
+        Timeout: PT15M # 等待腳本執行完畢，最多等 15 分鐘
+    Properties:
+      InstanceType: t2.micro
+      ImageId: !Ref LatestAmiId
+      SubnetId: !Ref PublicSubnet
+      SecurityGroupIds:
+        - !Ref DbInitSecurityGroup
+      Tags:
+        - Key: Name
+          Value: pbl-db-initializer (Will Stop Automatically)
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          yum update -y
+          yum install -y mariadb105
+
+          # 1. 寫入重試邏輯，確保 RDS 網路已完全通暢
+          MAX_RETRIES=30
+          RETRY_COUNT=0
+          until mysql -h ${PBLDatabase.Endpoint.Address} -u ${DBUsername} -p"${DBPassword}" -e "SELECT 1" > /dev/null 2>&1; do
+            echo "Waiting for database connection..."
+            sleep 10
+            RETRY_COUNT=$((RETRY_COUNT+1))
+            if [ $RETRY_COUNT -ge $MAX_RETRIES ]; then
+              echo "Failed to connect to DB."
+              /opt/aws/bin/cfn-signal -e 1 --stack ${AWS::StackName} --resource DbInitInstance --region ${AWS::Region}
+              exit 1
+            fi
+          done
+
+          # 2. 自動執行 SQL 語法 (強制使用 UTF-8 確保中文不亂碼)
+          mysql -h ${PBLDatabase.Endpoint.Address} -u ${DBUsername} -p"${DBPassword}" <<EOF
+          ALTER DATABASE employees_db CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+          USE employees_db;
+          CREATE TABLE IF NOT EXISTS employee_info (
+              id INT AUTO_INCREMENT PRIMARY KEY,
+              name VARCHAR(50) NOT NULL,
+              department VARCHAR(50),
+              email VARCHAR(100)
+          ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+          
+          INSERT INTO employee_info (name, department, email) VALUES 
+          ('王曉明', '研發部', 'xiaoming@example.com'),
+          ('陳大文', '營運部', 'dawen@example.com'),
+          ('林小華', '設計部', 'xiaohua@example.com'),
+          ('張美麗', '業務部', 'meili@example.com');
+          EOF
+
+          # 3. 回報 CloudFormation 任務成功
+          /opt/aws/bin/cfn-signal -e 0 --stack ${AWS::StackName} --resource DbInitInstance --region ${AWS::Region}
+
+          # 4. 功成身退，自動關機 (保留機器狀態但停止計費)
+          shutdown -h now
+
+Outputs:
+  VpcId:
+    Description: VPC ID
+    Value: !Ref PBLVpc
+  PublicSubnetId:
+    Description: Public Subnet ID (For Student EC2)
+    Value: !Ref PublicSubnet
+  PrivateSubnetAId:
+    Description: Private Subnet A ID (For Student Lambda)
+    Value: !Ref PrivateSubnetA
+  RDSEndpoint:
+    Description: RDS MySQL Endpoint
+    Value: !GetAtt PBLDatabase.Endpoint.Address
+  RDSSecurityGroupId:
+    Description: RDS Security Group ID (Students must modify this!)
+    Value: !Ref RDSSecurityGroup
