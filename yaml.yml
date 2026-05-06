@@ -20,7 +20,7 @@ Parameters:
 
 Resources:
   # ==========================================
-  # 1. 基礎網路架構 (VPC, IGW, Route Tables)
+  # 1. ?????? (VPC, IGW, Route Tables)
   # ==========================================
   PBLVpc:
     Type: AWS::EC2::VPC
@@ -101,9 +101,9 @@ Resources:
       RouteTableId: !Ref PublicRouteTable
 
   # ==========================================
-  # 2. 安全群組 (Security Groups)
+  # 2. ???? (Security Groups)
   # ==========================================
-  # 這是給「臨時打工仔 EC2」用的安全群組
+  # ????????? EC2???????
   DbInitSecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
@@ -113,7 +113,7 @@ Resources:
         - Key: Name
           Value: pbl-db-init-sg
 
-  # 這是 RDS 的安全群組 (刻意不放 Lambda 權限，當作學生考題)
+  # ?? RDS ????? (???? Lambda ?????????)
   RDSSecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
@@ -123,7 +123,7 @@ Resources:
         - Key: Name
           Value: pbl-rds-sg
 
-  # 允許「臨時打工仔 EC2」把資料寫進 RDS
+  # ???????? EC2?????? RDS
   RDSInitIngress:
     Type: AWS::EC2::SecurityGroupIngress
     Properties:
@@ -134,7 +134,7 @@ Resources:
       SourceSecurityGroupId: !Ref DbInitSecurityGroup
 
   # ==========================================
-  # 3. 資料庫架構 (RDS MySQL)
+  # 3. ????? (RDS MySQL)
   # ==========================================
   DBSubnetGroup:
     Type: AWS::RDS::DBSubnetGroup
@@ -146,6 +146,7 @@ Resources:
 
   PBLDatabase:
     Type: AWS::RDS::DBInstance
+    DeletionPolicy: Delete # ?????????????????????????
     Properties:
       Engine: mysql
       EngineVersion: '8.0'
@@ -160,20 +161,19 @@ Resources:
       PubliclyAccessible: false
       MultiAZ: false
       StorageType: gp2
-      SkipFinalSnapshot: true
       Tags:
         - Key: Name
           Value: pbl-employee-rds
 
   # ==========================================
-  # 4. 魔法打工仔 (資料自動寫入 EC2)
+  # 4. ????? (?????? EC2)
   # ==========================================
   DbInitInstance:
     Type: AWS::EC2::Instance
-    DependsOn: PBLDatabase # 確保 RDS 蓋好後，這台機器才啟動
+    DependsOn: PBLDatabase # ?? RDS ???????????
     CreationPolicy:
       ResourceSignal:
-        Timeout: PT15M # 等待腳本執行完畢，最多等 15 分鐘
+        Timeout: PT15M # ???????????? 15 ??
     Properties:
       InstanceType: t2.micro
       ImageId: !Ref LatestAmiId
@@ -189,7 +189,7 @@ Resources:
           yum update -y
           yum install -y mariadb105
 
-          # 1. 寫入重試邏輯，確保 RDS 網路已完全通暢
+          # 1. ????????? RDS ???????
           MAX_RETRIES=30
           RETRY_COUNT=0
           until mysql -h ${PBLDatabase.Endpoint.Address} -u ${DBUsername} -p"${DBPassword}" -e "SELECT 1" > /dev/null 2>&1; do
@@ -203,7 +203,7 @@ Resources:
             fi
           done
 
-          # 2. 自動執行 SQL 語法 (強制使用 UTF-8 確保中文不亂碼)
+          # 2. ???? SQL ?? (???? UTF-8 ???????)
           mysql -h ${PBLDatabase.Endpoint.Address} -u ${DBUsername} -p"${DBPassword}" <<EOF
           ALTER DATABASE employees_db CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
           USE employees_db;
@@ -215,16 +215,16 @@ Resources:
           ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
           
           INSERT INTO employee_info (name, department, email) VALUES 
-          ('王曉明', '研發部', 'xiaoming@example.com'),
-          ('陳大文', '營運部', 'dawen@example.com'),
-          ('林小華', '設計部', 'xiaohua@example.com'),
-          ('張美麗', '業務部', 'meili@example.com');
+          ('???', '???', 'xiaoming@example.com'),
+          ('???', '???', 'dawen@example.com'),
+          ('???', '???', 'xiaohua@example.com'),
+          ('???', '???', 'meili@example.com');
           EOF
 
-          # 3. 回報 CloudFormation 任務成功
+          # 3. ?? CloudFormation ????
           /opt/aws/bin/cfn-signal -e 0 --stack ${AWS::StackName} --resource DbInitInstance --region ${AWS::Region}
 
-          # 4. 功成身退，自動關機 (保留機器狀態但停止計費)
+          # 4. ????????? (???????????)
           shutdown -h now
 
 Outputs:
